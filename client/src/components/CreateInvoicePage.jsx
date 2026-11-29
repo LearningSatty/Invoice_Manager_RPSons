@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Save, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Plus, Save, RefreshCw, X, ChevronDown } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useToast } from '../context/ToastContext';
 import { amountToWords } from '../utils/amountToWords';
@@ -16,6 +16,97 @@ function getInvoiceTotals(items, taxPercentage) {
     total: total.toFixed(2),
     total_in_words: amountToWords(total)
   };
+}
+
+function TradeSelect({ id, value, options, onChange, placeholder }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef(null);
+  const triggerRef = useRef(null);
+  const optionRefs = useRef([]);
+  const selectedIndex = options.findIndex(option => option.value === value);
+  const selectedOption = options[selectedIndex];
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    function handlePointerDown(event) {
+      if (!containerRef.current?.contains(event.target)) setIsOpen(false);
+    }
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen) optionRefs.current[selectedIndex >= 0 ? selectedIndex : 0]?.focus();
+  }, [isOpen, selectedIndex]);
+
+  function chooseOption(option) {
+    onChange(option.value);
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  }
+
+  return (
+    <div
+      className="trade-select"
+      ref={containerRef}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+    >
+      <button
+        id={id}
+        ref={triggerRef}
+        type="button"
+        className="trade-select-trigger"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={`${id}-options`}
+        onClick={() => setIsOpen(open => !open)}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setIsOpen(true);
+          } else if (event.key === 'Escape') {
+            setIsOpen(false);
+          }
+        }}
+      >
+        <span className={!selectedOption ? 'trade-select-placeholder' : ''}>
+          {selectedOption?.label || placeholder}
+        </span>
+        <ChevronDown size={18} aria-hidden="true" />
+      </button>
+      {isOpen && (
+        <div id={`${id}-options`} className="trade-select-options" role="listbox" aria-labelledby={id}>
+          {options.map((option, index) => (
+            <button
+              key={option.value || `empty-${index}`}
+              ref={element => { optionRefs.current[index] = element; }}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              className="trade-select-option"
+              onClick={() => chooseOption(option)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setIsOpen(false);
+                  triggerRef.current?.focus();
+                } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  const nextIndex = (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+                  optionRefs.current[nextIndex]?.focus();
+                }
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function CreateInvoicePage() {
@@ -36,6 +127,8 @@ export default function CreateInvoicePage() {
   const [catalogItems, setCatalogItems] = useState([]);
   const [buyerDetail, setBuyerDetail] = useState(null);
   const [loadingInvoice, setLoadingInvoice] = useState(Boolean(invoiceId));
+  const [showPreview, setShowPreview] = useState(false);
+  const [savingInvoice, setSavingInvoice] = useState(false);
 
   useEffect(() => {
     fetchBuyers();
@@ -233,8 +326,7 @@ export default function CreateInvoicePage() {
     });
   }
 
-  async function saveInvoice(e) {
-    e.preventDefault();
+  function previewInvoice() {
     if (!invoice.invoice_number || !/^\d+$/.test(invoice.invoice_number)) { addToast('Invoice number must be numeric', 'error'); return; }
     if (!invoice.seller_id) { addToast('Seller is required', 'error'); return; }
     if (!invoice.buyer_id) { addToast('Buyer is required', 'error'); return; }
@@ -264,6 +356,12 @@ export default function CreateInvoicePage() {
       }
     }
 
+    setShowPreview(true);
+  }
+
+  async function confirmSaveInvoice() {
+    if (savingInvoice) return;
+    setSavingInvoice(true);
     // Send all data (invoice + items) in one payload
     const payload = {
       invoice_number: invoice.invoice_number,
@@ -304,8 +402,15 @@ export default function CreateInvoicePage() {
       navigate('/invoices');
     } catch (err) {
       addToast('Error saving invoice: ' + (err.message || err), 'error');
+    } finally {
+      setSavingInvoice(false);
     }
   }
+
+  const selectedSeller = sellers.find(seller => seller.id === invoice.seller_id);
+  const selectedBuyer = buyers.find(buyer => buyer.id === invoice.buyer_id);
+  const selectedBillingAddress = buyerDetail?.buyer_addresses?.find(address => address.id === invoice.billing_address_id);
+  const selectedShippingAddress = buyerDetail?.buyer_addresses?.find(address => address.id === invoice.shipping_address_id);
 
   if (loadingInvoice) {
     return <div className="page"><p className="muted">Loading invoice...</p></div>;
@@ -345,36 +450,66 @@ export default function CreateInvoicePage() {
               <input type="date" required value={invoice.date} onChange={e => setInvoice({ ...invoice, date: e.target.value })} />
             </div>
             <div className="field">
-              <label>Seller / Firm <span className="req">*</span></label>
-              <select required value={invoice.seller_id} onChange={e => setInvoice({ ...invoice, seller_id: e.target.value })}>
-                <option value="">Select seller firm</option>
-                {sellers.map(s => <option key={s.id} value={s.id}>{s.firm_name}</option>)}
-              </select>
+              <label htmlFor="invoice-seller">Seller / Firm <span className="req">*</span></label>
+              <TradeSelect
+                id="invoice-seller"
+                value={invoice.seller_id}
+                placeholder="Select seller firm"
+                options={[
+                  { value: '', label: 'Select seller firm' },
+                  ...sellers.map(seller => ({ value: seller.id, label: seller.firm_name }))
+                ]}
+                onChange={value => setInvoice(prev => ({ ...prev, seller_id: value }))}
+              />
             </div>
             <div className="field">
-              <label>Buyer</label>
-              <select required value={invoice.buyer_id} onChange={e => setInvoice({ ...invoice, buyer_id: e.target.value })}>
-                <option value="">Select buyer</option>
-                {buyers.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <label htmlFor="invoice-buyer">Buyer</label>
+              <TradeSelect
+                id="invoice-buyer"
+                value={invoice.buyer_id}
+                placeholder="Select buyer"
+                options={[
+                  { value: '', label: 'Select buyer' },
+                  ...buyers.map(buyer => ({ value: buyer.id, label: buyer.name }))
+                ]}
+                onChange={value => setInvoice(prev => ({ ...prev, buyer_id: value }))}
+              />
             </div>
             <div className="field">
-              <label>Billing Address</label>
-              <select value={invoice.billing_address_id} onChange={e => setInvoice({ ...invoice, billing_address_id: e.target.value })}>
-                <option value="">Same as buyer default</option>
-                {buyerDetail?.buyer_addresses?.filter(a => a.type === 'billing').map(a => (
-                  <option key={a.id} value={a.id}>{a.address_line}, {a.city}</option>
-                ))}
-              </select>
+              <label htmlFor="invoice-billing-address">Billing Address</label>
+              <TradeSelect
+                id="invoice-billing-address"
+                value={invoice.billing_address_id}
+                placeholder="Same as buyer default"
+                options={[
+                  { value: '', label: 'Same as buyer default' },
+                  ...(buyerDetail?.buyer_addresses || [])
+                    .filter(address => address.type === 'billing')
+                    .map(address => ({
+                      value: address.id,
+                      label: `${address.address_line}, ${address.city}`
+                    }))
+                ]}
+                onChange={value => setInvoice(prev => ({ ...prev, billing_address_id: value }))}
+              />
             </div>
             <div className="field">
-              <label>Shipping Address</label>
-              <select value={invoice.shipping_address_id} onChange={e => setInvoice({ ...invoice, shipping_address_id: e.target.value })}>
-                <option value="">Same as billing</option>
-                {buyerDetail?.buyer_addresses?.filter(a => a.type === 'shipping').map(a => (
-                  <option key={a.id} value={a.id}>{a.address_line}, {a.city}</option>
-                ))}
-              </select>
+              <label htmlFor="invoice-shipping-address">Shipping Address</label>
+              <TradeSelect
+                id="invoice-shipping-address"
+                value={invoice.shipping_address_id}
+                placeholder="Same as billing"
+                options={[
+                  { value: '', label: 'Same as billing' },
+                  ...(buyerDetail?.buyer_addresses || [])
+                    .filter(address => address.type === 'shipping')
+                    .map(address => ({
+                      value: address.id,
+                      label: `${address.address_line}, ${address.city}`
+                    }))
+                ]}
+                onChange={value => setInvoice(prev => ({ ...prev, shipping_address_id: value }))}
+              />
             </div>
             <div className="field full">
               <label>PO Number <span className="req">*</span></label>
@@ -404,14 +539,14 @@ export default function CreateInvoicePage() {
             ))}
           </datalist>
           <div className="table-wrap">
-            <table>
+            <table className="invoice-items-table">
               <thead>
                 <tr><th>Item Name</th><th>Item Code</th><th>HSN/SAC</th><th>Quantity</th><th>Unit</th><th>Price/Unit</th><th>Amount</th><th></th></tr>
               </thead>
               <tbody>
                 {invoice.items.map((it, i) => (
                   <tr key={i}>
-                    <td>
+                    <td data-label="Item Name">
                       <input
                         aria-label={`Item name ${i + 1}`}
                         list="invoice-item-names"
@@ -419,7 +554,7 @@ export default function CreateInvoicePage() {
                         onChange={e => updateCatalogField(i, 'item_name', e.target.value)}
                       />
                     </td>
-                    <td>
+                    <td data-label="Item Code">
                       <input
                         aria-label={`Item code ${i + 1}`}
                         list="invoice-item-codes"
@@ -427,9 +562,9 @@ export default function CreateInvoicePage() {
                         onChange={e => updateCatalogField(i, 'item_code', e.target.value)}
                       />
                     </td>
-                    <td><input value={it.hsn_sac} onChange={e => updateItem(i, 'hsn_sac', e.target.value)} /></td>
-                    <td><input type="number" min="0.01" step="any" value={it.quantity} onChange={e => updateItem(i, 'quantity', e.target.value)} /></td>
-                    <td>
+                    <td data-label="HSN/SAC"><input value={it.hsn_sac} onChange={e => updateItem(i, 'hsn_sac', e.target.value)} /></td>
+                    <td data-label="Quantity"><input type="number" min="0.01" step="any" value={it.quantity} onChange={e => updateItem(i, 'quantity', e.target.value)} /></td>
+                    <td data-label="Unit">
                       <select value={it.unit} onChange={e => updateItem(i, 'unit', e.target.value)}>
                         {!['Pieces', 'KG', 'EA', 'Pack', 'Box', 'm'].includes(it.unit)
                           && <option value={it.unit}>{it.unit}</option>}
@@ -441,12 +576,12 @@ export default function CreateInvoicePage() {
                         <option value="m">m</option>
                       </select>
                     </td>
-                    <td><input type="text" inputMode="decimal" value={it.price_per_unit} onChange={e => {
+                    <td data-label="Price/Unit"><input type="text" inputMode="decimal" value={it.price_per_unit} onChange={e => {
                       const value = e.target.value;
                       if (/^\d*\.?\d*$/.test(value)) updateItem(i, 'price_per_unit', value);
                     }} /></td>
-                    <td className="amount">{parseFloat(it.amount).toFixed(2)}</td>
-                    <td><button className="btn icon-btn danger" onClick={() => removeItem(i)}>×</button></td>
+                    <td className="amount" data-label="Amount">{parseFloat(it.amount).toFixed(2)}</td>
+                    <td data-label="Remove"><button className="btn icon-btn danger" aria-label={`Remove item ${i + 1}`} onClick={() => removeItem(i)}>×</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -476,9 +611,104 @@ export default function CreateInvoicePage() {
         </div>
 
         <div className="form-actions">
-          <button className="btn btn-primary" onClick={saveInvoice}><Save size={20} /> {invoiceId ? 'Update Invoice' : 'Save Invoice'}</button>
+          <button className="btn btn-primary" onClick={previewInvoice}><Save size={20} /> Review Invoice</button>
         </div>
       </div>
+
+      {showPreview && (
+        <div className="invoice-preview-backdrop" onMouseDown={event => {
+          if (event.target === event.currentTarget && !savingInvoice) setShowPreview(false);
+        }}>
+          <section
+            className="invoice-preview-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invoice-preview-title"
+            onKeyDown={event => {
+              if (event.key === 'Escape' && !savingInvoice) setShowPreview(false);
+            }}
+          >
+            <header className="invoice-preview-header">
+              <div>
+                <p className="muted">Please review before saving</p>
+                <h2 id="invoice-preview-title">Invoice Preview</h2>
+              </div>
+              <button
+                type="button"
+                className="btn icon-btn"
+                aria-label="Close preview"
+                autoFocus
+                disabled={savingInvoice}
+                onClick={() => setShowPreview(false)}
+              >
+                <X size={20} />
+              </button>
+            </header>
+
+            <div className="invoice-preview-content">
+              <div className="invoice-preview-summary">
+                <div><span>Invoice No.</span><strong>{invoice.invoice_number}</strong></div>
+                <div><span>Date</span><strong>{invoice.date || '—'}</strong></div>
+                <div><span>PO Number</span><strong>{invoice.po_number || '—'}</strong></div>
+                <div><span>Seller</span><strong>{selectedSeller?.firm_name || '—'}</strong></div>
+                <div><span>Buyer</span><strong>{selectedBuyer?.name || '—'}</strong></div>
+                <div><span>Billing Address</span><strong>{selectedBillingAddress?.address_line || 'Default address'}</strong></div>
+                <div><span>Shipping Address</span><strong>{selectedShippingAddress?.address_line || 'Same as billing'}</strong></div>
+              </div>
+
+              <div className="table-wrap invoice-preview-items-wrap">
+                <table className="invoice-preview-items">
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th><span className="preview-desktop-label">Quantity</span><span className="preview-mobile-label">Q</span></th>
+                      <th><span className="preview-desktop-label">Price/Unit</span><span className="preview-mobile-label">Price</span></th>
+                      <th>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invoice.items.map((item, index) => (
+                      <tr key={`${index}-${item.item_code}`}>
+                        <td>{item.item_name}</td>
+                        <td>{item.quantity}</td>
+                        <td>{Number(item.price_per_unit).toFixed(2)}</td>
+                        <td>{Number(item.amount).toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="invoice-preview-totals">
+                <div><span>Subtotal</span><strong>₹ {Number(invoice.subtotal).toFixed(2)}</strong></div>
+                <div><span>Tax ({invoice.tax_percentage}%)</span><strong>₹ {Number(invoice.tax).toFixed(2)}</strong></div>
+                <div className="invoice-preview-grand-total"><span>Total</span><strong>₹ {Number(invoice.total).toFixed(2)}</strong></div>
+                <p>{invoice.total_in_words}</p>
+              </div>
+            </div>
+
+            <footer className="invoice-preview-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={savingInvoice}
+                onClick={() => setShowPreview(false)}
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={savingInvoice}
+                onClick={confirmSaveInvoice}
+              >
+                <Save size={18} />
+                {savingInvoice ? 'Saving...' : invoiceId ? 'Confirm Update' : 'Confirm and Save'}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
