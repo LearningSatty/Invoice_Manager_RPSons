@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { Home, Users, FileText, Save, Building2 } from 'lucide-react';
+import { Home, Users, FileText, Save, Building2, Package } from 'lucide-react';
 
 export default function Navbar() {
   const navigate = useNavigate();
@@ -16,6 +16,9 @@ export default function Navbar() {
         </Link>
         <Link to="/sellers" onClick={() => navigate('/sellers')}>
           <Building2 size={20} /> Sellers / Firm
+        </Link>
+        <Link to="/items" onClick={() => navigate('/items')}>
+          <Package size={20} /> Items
         </Link>
         <Link to="/create-invoice" onClick={() => navigate('/create-invoice')}>
           <FileText size={20} /> Create Invoice

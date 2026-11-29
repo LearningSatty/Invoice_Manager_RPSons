@@ -5,6 +5,7 @@ import Navbar from './components/Navbar';
 import HomePage from './components/HomePage';
 import BuyersPage from './components/BuyersPage';
 import SellersPage from './components/SellersPage';
+import ItemsPage from './components/ItemsPage';
 import CreateInvoicePage from './components/CreateInvoicePage';
 import InvoicesPage from './components/InvoicesPage';
 import Toast from './components/Toast';
@@ -43,6 +44,7 @@ export default function App() {
               <Route path="/" element={<HomePage />} />
               <Route path="/buyers" element={<BuyersPage />} />
               <Route path="/sellers" element={<SellersPage />} />
+              <Route path="/items" element={<ItemsPage />} />
               <Route path="/create-invoice" element={<CreateInvoicePage />} />
               <Route path="/invoices/:id/edit" element={<CreateInvoicePage />} />
               <Route path="/invoices" element={<InvoicesPage />} />

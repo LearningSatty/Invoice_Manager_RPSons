@@ -7,6 +7,9 @@ A full-stack Tax Invoice Bill generator built with **React (frontend)** and **No
 - **Sellers / Firm management**
   - Create/manage seller firm with: Firm Name, Address, City, Pincode, Phone, GSTIN, Email, State, PAN Number, FSSAI License No.
   - Seller details are used dynamically in the invoice PDF header (replaces hardcoded values)
+- **Item catalog**
+  - Manage item name, unique item code, HSN/SAC, unit, quantity per unit, item price, brand, and company
+  - Search by item name or code on the invoice form to fill the matching item details and price
 - **Trade Information section**
   - Create/manage buyers with Billing address & Shipping address
   - Buyer fields: GSTIN, PAN No, CIN No, TIN No, email, phone
@@ -36,7 +39,7 @@ InvoiceManager/
 │   │   ├── main.jsx
 │   │   ├── App.css
 │   │   ├── lib/supabase.js
-│   │   ├── components/     # Navbar, HomePage, BuyersPage, SellersPage, CreateInvoicePage, InvoicesPage
+│   │   ├── components/     # Navbar, HomePage, BuyersPage, SellersPage, ItemsPage, CreateInvoicePage, InvoicesPage
 │   │   └── ...
 │   ├── package.json
 │   └── .env.example
@@ -60,7 +63,7 @@ InvoiceManager/
 3. Obtain your **anon public key** and **service role key** from:
    Settings → API (https://app.supabase.com/project/ijeafbhiqsnllouehvgh/settings/api)
 
-For an existing database, do not rerun `database/schema.sql`; it drops and recreates the tables. Apply any required update from `database/migrations/` in the Supabase SQL Editor instead. The buyer address phone fields require `20261126_add_buyer_address_phone.sql`.
+For an existing database, do not rerun `database/schema.sql`; it drops and recreates the tables. Apply the required SQL files from `database/migrations/` in the Supabase SQL Editor instead. For the item catalog, apply `20261129_add_item_catalog.sql`, `20261129_rename_item_catalog_quantity_per_unit.sql`, then `20261129_add_item_catalog_price.sql`. The buyer address phone fields require `20261126_add_buyer_address_phone.sql`.
 
 ### 2. Backend
 
@@ -104,6 +107,7 @@ VITE_SUPABASE_ANON_KEY=your_anon_key
 - Open http://localhost:5173
 - **Sellers / Firm**: create your seller firm (Firm Name, GSTIN, PAN, FSSAI, Address, etc.)
 - **Buyers**: create buyers with GSTIN/PAN/CIN/TIN and billing/shipping addresses
+- **Items**: maintain the reusable catalog used to fill invoice item codes, HSN/SAC, and units
 - **Create Invoice**: select seller firm, buyer, addresses, date, PO number; add order items; save
 - **Invoices**: view saved invoices and **Download PDF**
 
@@ -123,6 +127,10 @@ VITE_SUPABASE_ANON_KEY=your_anon_key
 | PUT | `/api/buyers/:id` | Update buyer |
 | DELETE | `/api/buyers/:id` | Delete buyer |
 | POST | `/api/buyers/:id/addresses` | Add buyer address |
+| GET | `/api/items` | List item catalog |
+| POST | `/api/items` | Add catalog item |
+| PUT | `/api/items/:id` | Update catalog item |
+| DELETE | `/api/items/:id` | Delete catalog item |
 | GET | `/api/invoices/next-number` | Next auto invoice number |
 | GET | `/api/invoices/validate-number?number=123` | Validate invoice number |
 | GET | `/api/invoices` | List invoices |

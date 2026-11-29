@@ -33,12 +33,14 @@ export default function CreateInvoicePage() {
   const [numberExists, setNumberExists] = useState(false);
   const [buyers, setBuyers] = useState([]);
   const [sellers, setSellers] = useState([]);
+  const [catalogItems, setCatalogItems] = useState([]);
   const [buyerDetail, setBuyerDetail] = useState(null);
   const [loadingInvoice, setLoadingInvoice] = useState(Boolean(invoiceId));
 
   useEffect(() => {
     fetchBuyers();
     fetchSellers();
+    fetchCatalogItems();
     if (invoiceId) {
       setLoadingInvoice(true);
       loadInvoice();
@@ -99,6 +101,19 @@ export default function CreateInvoicePage() {
       setSellers(data || []);
     } catch (err) {
       addToast('Error loading sellers: ' + (err.message || err), 'error');
+    }
+  }
+
+  async function fetchCatalogItems() {
+    try {
+      const { data, error } = await supabase
+        .from('item_catalog')
+        .select('id, item_name, item_code, hsn_sac, item_price')
+        .order('item_name', { ascending: true });
+      if (error) throw error;
+      setCatalogItems(data || []);
+    } catch (err) {
+      addToast('Error loading item catalog: ' + (err.message || err), 'error');
     }
   }
 
@@ -180,6 +195,34 @@ export default function CreateInvoicePage() {
       const q = parseFloat(items[i].quantity) || 0;
       const p = parseFloat(items[i].price_per_unit) || 0;
       items[i].amount = (q * p).toFixed(2);
+      return { ...prev, items, ...getInvoiceTotals(items, prev.tax_percentage) };
+    });
+  }
+
+  function updateCatalogField(rowIndex, field, value) {
+    const matchedItem = catalogItems.find(item =>
+      (field === 'item_name' ? item.item_name : item.item_code).toLocaleLowerCase()
+      === value.trim().toLocaleLowerCase()
+    );
+    setInvoice(prev => {
+      const items = [...prev.items];
+      const currentItem = items[rowIndex];
+      const updatedItem = {
+        ...currentItem,
+        [field]: value,
+        ...(matchedItem ? {
+          item_name: matchedItem.item_name,
+          item_code: matchedItem.item_code,
+          hsn_sac: matchedItem.hsn_sac,
+          ...(matchedItem.item_price != null
+            ? { price_per_unit: String(matchedItem.item_price) }
+            : {})
+        } : {})
+      };
+      const quantity = Number(updatedItem.quantity) || 0;
+      const price = Number(updatedItem.price_per_unit) || 0;
+      updatedItem.amount = (quantity * price).toFixed(2);
+      items[rowIndex] = updatedItem;
       return { ...prev, items, ...getInvoiceTotals(items, prev.tax_percentage) };
     });
   }
@@ -342,6 +385,24 @@ export default function CreateInvoicePage() {
 
         <div className="card order-card">
           <h3>2. Order Details</h3>
+          <datalist id="invoice-item-names">
+            {catalogItems.map(catalogItem => (
+              <option
+                key={catalogItem.id}
+                value={catalogItem.item_name}
+                label={`${catalogItem.item_code} · HSN ${catalogItem.hsn_sac}`}
+              />
+            ))}
+          </datalist>
+          <datalist id="invoice-item-codes">
+            {catalogItems.map(catalogItem => (
+              <option
+                key={catalogItem.id}
+                value={catalogItem.item_code}
+                label={`${catalogItem.item_name} · HSN ${catalogItem.hsn_sac}`}
+              />
+            ))}
+          </datalist>
           <div className="table-wrap">
             <table>
               <thead>
@@ -350,12 +411,29 @@ export default function CreateInvoicePage() {
               <tbody>
                 {invoice.items.map((it, i) => (
                   <tr key={i}>
-                    <td><input value={it.item_name} onChange={e => updateItem(i, 'item_name', e.target.value)} /></td>
-                    <td><input value={it.item_code} onChange={e => updateItem(i, 'item_code', e.target.value)} /></td>
+                    <td>
+                      <input
+                        aria-label={`Item name ${i + 1}`}
+                        list="invoice-item-names"
+                        value={it.item_name}
+                        onChange={e => updateCatalogField(i, 'item_name', e.target.value)}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        aria-label={`Item code ${i + 1}`}
+                        list="invoice-item-codes"
+                        value={it.item_code}
+                        onChange={e => updateCatalogField(i, 'item_code', e.target.value)}
+                      />
+                    </td>
                     <td><input value={it.hsn_sac} onChange={e => updateItem(i, 'hsn_sac', e.target.value)} /></td>
                     <td><input type="number" min="0.01" step="any" value={it.quantity} onChange={e => updateItem(i, 'quantity', e.target.value)} /></td>
                     <td>
                       <select value={it.unit} onChange={e => updateItem(i, 'unit', e.target.value)}>
+                        {!['Pieces', 'KG', 'EA', 'Pack', 'Box', 'm'].includes(it.unit)
+                          && <option value={it.unit}>{it.unit}</option>}
+                        <option value="Pieces">Pieces</option>
                         <option value="KG">KG</option>
                         <option value="EA">EA</option>
                         <option value="Pack">Pack</option>

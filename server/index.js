@@ -27,6 +27,118 @@ app.use(express.json({ limit: '10mb' }));
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Invoice Manager API running' });
 });
+
+// ===================== ITEM CATALOG =====================
+
+function validateCatalogItem(body) {
+  const { item_name, item_code, hsn_sac, unit, quantity_per_unit, item_price } = body || {};
+  const parsedQuantity = Number(quantity_per_unit);
+  const parsedPrice = Number(item_price);
+  if (typeof item_name !== 'string' || !item_name.trim()) return 'Item name is required';
+  if (typeof item_code !== 'string' || !item_code.trim()) return 'Item code is required';
+  if (typeof hsn_sac !== 'string' || !hsn_sac.trim()) return 'HSN/SAC is required';
+  if (typeof unit !== 'string' || !unit.trim()) return 'Unit is required';
+  if (quantity_per_unit === '' || !Number.isFinite(parsedQuantity) || parsedQuantity <= 0) {
+    return 'Quantity must be a number greater than 0';
+  }
+  if (item_price === '' || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+    return 'Item price must be a number greater than 0';
+  }
+  return null;
+}
+
+app.get('/api/items', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('item_catalog')
+      .select('*')
+      .order('item_name', { ascending: true });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/items', async (req, res) => {
+  try {
+    const validationError = validateCatalogItem(req.body);
+    if (validationError) return res.status(400).json({ error: validationError });
+
+    const { item_name, item_code, hsn_sac, unit, quantity_per_unit, item_price, brand = '', company = '' } = req.body;
+    const { data, error } = await supabase
+      .from('item_catalog')
+      .insert([{
+        item_name: item_name.trim(),
+        item_code: item_code.trim(),
+        hsn_sac: hsn_sac.trim(),
+        unit: unit.trim(),
+        quantity_per_unit: Number(quantity_per_unit),
+        item_price: Number(item_price),
+        brand: typeof brand === 'string' ? brand.trim() : '',
+        company: typeof company === 'string' ? company.trim() : ''
+      }])
+      .select()
+      .single();
+    if (error?.code === '23505') {
+      return res.status(409).json({ error: `Item code ${item_code.trim()} is already in the catalog` });
+    }
+    if (error) throw error;
+    res.status(201).json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/items/:id', async (req, res) => {
+  try {
+    const validationError = validateCatalogItem(req.body);
+    if (validationError) return res.status(400).json({ error: validationError });
+
+    const { item_name, item_code, hsn_sac, unit, quantity_per_unit, item_price, brand = '', company = '' } = req.body;
+    const { data, error } = await supabase
+      .from('item_catalog')
+      .update({
+        item_name: item_name.trim(),
+        item_code: item_code.trim(),
+        hsn_sac: hsn_sac.trim(),
+        unit: unit.trim(),
+        quantity_per_unit: Number(quantity_per_unit),
+        item_price: Number(item_price),
+        brand: typeof brand === 'string' ? brand.trim() : '',
+        company: typeof company === 'string' ? company.trim() : '',
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', req.params.id)
+      .select()
+      .maybeSingle();
+    if (error?.code === '23505') {
+      return res.status(409).json({ error: `Item code ${item_code.trim()} is already in the catalog` });
+    }
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Catalog item not found' });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/items/:id', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('item_catalog')
+      .delete()
+      .eq('id', req.params.id)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Catalog item not found' });
+    res.json({ message: 'Catalog item deleted' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ===================== BUYERS =====================
 
 app.get('/api/buyers', async (req, res) => {
