@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Plus, Edit3, Trash2 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { apiRequest } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 
 export default function SellersPage() {
@@ -18,9 +18,7 @@ export default function SellersPage() {
 
   async function fetchSellers() {
     try {
-      const { data, error } = await supabase.from('sellers').select('*').order('created_at', { ascending: false });
-      if (error) throw error;
-      setSellers(data || []);
+      setSellers(await apiRequest('/api/sellers'));
     } catch (err) {
       addToast('Error loading sellers: ' + (err.message || err), 'error');
     }
@@ -30,14 +28,17 @@ export default function SellersPage() {
     e.preventDefault();
     try {
       if (editingId) {
-        const { error } = await supabase
-          .from('sellers')
-          .update(form)
-          .eq('id', editingId);
-        if (error) throw error;
+        await apiRequest(`/api/sellers/${editingId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(form)
+        });
       } else {
-        const { error } = await supabase.from('sellers').insert([form]);
-        if (error) throw error;
+        await apiRequest('/api/sellers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(form)
+        });
       }
       setForm({ firm_name: '', address: '', city: '', pincode: '', phone: '', gstin: '', email: '', state: '', pan_number: '', fssai_license_no: '' });
       setShowForm(false);
@@ -52,8 +53,7 @@ export default function SellersPage() {
   async function deleteSeller(id) {
     if (!window.confirm('Delete this seller/firm?')) return;
     try {
-      const { error } = await supabase.from('sellers').delete().eq('id', id);
-      if (error) throw error;
+      await apiRequest(`/api/sellers/${id}`, { method: 'DELETE' });
       await fetchSellers();
       addToast('Seller deleted successfully', 'success');
     } catch (err) {

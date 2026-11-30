@@ -4,8 +4,10 @@
   "description": "Invoice Bill Generator Backend with Supabase",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js",
-    "dev": "nodemon index.js"
+    "start": "npm run start:production",
+    "dev": "npm run start:development",
+    "start:development": "NODE_ENV=development nodemon index.js",
+    "start:production": "NODE_ENV=production node index.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Edit3, Plus, Trash2 } from 'lucide-react';
+import { apiRequest } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 
 const emptyItem = {
@@ -26,10 +27,7 @@ export default function ItemsPage() {
 
   async function fetchItems() {
     try {
-      const response = await fetch('/api/items');
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Request failed with status ${response.status}`);
-      setItems(result);
+      setItems(await apiRequest('/api/items'));
     } catch (err) {
       addToast('Error loading item catalog: ' + (err.message || err), 'error');
     }
@@ -85,13 +83,11 @@ export default function ItemsPage() {
         return;
       }
 
-      const response = await fetch(editingId ? `/api/items/${editingId}` : '/api/items', {
+      await apiRequest(editingId ? `/api/items/${editingId}` : '/api/items', {
         method: editingId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(item)
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Request failed with status ${response.status}`);
 
       setForm(emptyItem);
       setEditingId(null);
@@ -106,9 +102,7 @@ export default function ItemsPage() {
   async function deleteItem(item) {
     if (!window.confirm(`Delete ${item.item_name} from the item catalog?`)) return;
     try {
-      const response = await fetch(`/api/items/${item.id}`, { method: 'DELETE' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Request failed with status ${response.status}`);
+      await apiRequest(`/api/items/${item.id}`, { method: 'DELETE' });
       await fetchItems();
       addToast('Catalog item deleted successfully', 'success');
     } catch (err) {

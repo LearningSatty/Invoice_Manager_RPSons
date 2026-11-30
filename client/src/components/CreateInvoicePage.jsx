@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Plus, Save, RefreshCw, X, ChevronDown } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { apiRequest } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { amountToWords } from '../utils/amountToWords';
 
@@ -144,9 +144,7 @@ export default function CreateInvoicePage() {
 
   async function loadInvoice() {
     try {
-      const response = await fetch(`/api/invoices/${invoiceId}`);
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Request failed with status ${response.status}`);
+      const result = await apiRequest(`/api/invoices/${invoiceId}`);
       const items = (result.invoice_items || []).map(item => ({
         item_name: item.item_name || '',
         item_code: item.item_code || '',
@@ -179,9 +177,7 @@ export default function CreateInvoicePage() {
 
   async function fetchBuyers() {
     try {
-      const { data, error } = await supabase.from('buyers').select('*').order('created_at', { ascending: false });
-      if (error) throw error;
-      setBuyers(data || []);
+      setBuyers(await apiRequest('/api/buyers'));
     } catch (err) {
       addToast('Error loading buyers: ' + (err.message || err), 'error');
     }
@@ -189,9 +185,7 @@ export default function CreateInvoicePage() {
 
   async function fetchSellers() {
     try {
-      const { data, error } = await supabase.from('sellers').select('*').order('created_at', { ascending: false });
-      if (error) throw error;
-      setSellers(data || []);
+      setSellers(await apiRequest('/api/sellers'));
     } catch (err) {
       addToast('Error loading sellers: ' + (err.message || err), 'error');
     }
@@ -199,12 +193,7 @@ export default function CreateInvoicePage() {
 
   async function fetchCatalogItems() {
     try {
-      const { data, error } = await supabase
-        .from('item_catalog')
-        .select('id, item_name, item_code, hsn_sac, item_price')
-        .order('item_name', { ascending: true });
-      if (error) throw error;
-      setCatalogItems(data || []);
+      setCatalogItems(await apiRequest('/api/items'));
     } catch (err) {
       addToast('Error loading item catalog: ' + (err.message || err), 'error');
     }
@@ -212,12 +201,9 @@ export default function CreateInvoicePage() {
 
   async function fetchNextNumber() {
     try {
-      const { data, error } = await supabase.from('invoices').select('invoice_number').order('invoice_number', { ascending: false }).limit(1);
-      if (error) throw error;
-      let next = 1;
-      if (data && data.length > 0) next = parseInt(data[0].invoice_number, 10) + 1;
-      setNextNumber(next.toString());
-      setInvoice(prev => ({ ...prev, invoice_number: next.toString() }));
+      const result = await apiRequest('/api/invoices/next-number');
+      setNextNumber(result.next_number);
+      setInvoice(prev => ({ ...prev, invoice_number: result.next_number }));
       setNumberWarning('');
       setNumberExists(false);
     } catch (err) {
@@ -233,20 +219,17 @@ export default function CreateInvoicePage() {
       return;
     }
     try {
-      let existingQuery = supabase.from('invoices').select('id').eq('invoice_number', num);
-      if (invoiceId) existingQuery = existingQuery.neq('id', invoiceId);
-      const { data: existing, error: existErr } = await existingQuery.limit(1);
-      if (existErr) throw existErr;
-      if (existing && existing.length > 0) {
+      const query = new URLSearchParams({ number: num });
+      if (invoiceId) query.set('excludeId', invoiceId);
+      const result = await apiRequest(`/api/invoices/validate-number?${query}`);
+      if (!result.valid) {
         setNumberExists(true);
-        setNumberWarning(`Invoice number ${num} is already used.`);
+        setNumberWarning(result.warning || `Invoice number ${num} is already used.`);
         return;
       }
       setNumberExists(false);
-      const { data: maxData, error: maxErr } = await supabase.from('invoices').select('invoice_number').order('invoice_number', { ascending: false }).limit(1);
-      if (maxErr) throw maxErr;
-      if (maxData && maxData.length > 0) {
-        const maxNum = parseInt(maxData[0].invoice_number, 10);
+      if (result.highest_number) {
+        const maxNum = parseInt(result.highest_number, 10);
         if (parseInt(num, 10) < maxNum) {
           setNumberWarning(`Invoice number ${num} is less than highest existing (${maxNum}).`);
           return;
@@ -262,9 +245,7 @@ export default function CreateInvoicePage() {
   async function loadBuyer() {
     if (!invoice.buyer_id) return;
     try {
-      const { data, error } = await supabase.from('buyers').select('*, buyer_addresses(*)').eq('id', invoice.buyer_id).single();
-      if (error) throw error;
-      setBuyerDetail(data);
+      setBuyerDetail(await apiRequest(`/api/buyers/${invoice.buyer_id}`));
     } catch (err) {
       addToast('Error loading buyer: ' + (err.message || err), 'error');
     }
@@ -388,15 +369,11 @@ export default function CreateInvoicePage() {
       }))
     };
     try {
-      const response = await fetch(invoiceId ? `/api/invoices/${invoiceId}` : '/api/invoices', {
+      await apiRequest(invoiceId ? `/api/invoices/${invoiceId}` : '/api/invoices', {
         method: invoiceId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error || `Request failed with status ${response.status}`);
-      }
 
       addToast(invoiceId ? 'Invoice updated successfully' : 'Invoice saved successfully', 'success');
       navigate('/invoices');

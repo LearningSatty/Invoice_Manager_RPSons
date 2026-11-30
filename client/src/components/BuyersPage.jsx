@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Plus, Edit3, Trash2 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { apiRequest } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 
 export default function BuyersPage() {
@@ -19,9 +19,7 @@ export default function BuyersPage() {
 
   async function fetchBuyers() {
     try {
-      const { data, error } = await supabase.from('buyers').select('*, buyer_addresses(*)').order('created_at', { ascending: false });
-      if (error) throw error;
-      setBuyers(data || []);
+      setBuyers(await apiRequest('/api/buyers'));
     } catch (err) {
       addToast('Error loading buyers: ' + (err.message || err), 'error');
     }
@@ -53,29 +51,19 @@ export default function BuyersPage() {
         },
       ];
 
-      if (editingId) {
-        const { error } = await supabase.from('buyers').update({
-          name: form.name, gstin: form.gstin, pan_no: form.pan_no, cin_no: form.cin_no,
-          tin_no: form.tin_no, email: form.email,
-          updated_at: new Date().toISOString(),
-        }).eq('id', editingId);
-        if (error) throw error;
-
-        const { error: delErr } = await supabase.from('buyer_addresses').delete().eq('buyer_id', editingId);
-        if (delErr) throw delErr;
-        const { error: insErr } = await supabase.from('buyer_addresses').insert(addresses.map(a => ({ ...a, buyer_id: editingId })));
-        if (insErr) throw insErr;
-      } else {
-        const { data: buyer, error } = await supabase
-          .from('buyers')
-          .insert([{ name: form.name, gstin: form.gstin, pan_no: form.pan_no, cin_no: form.cin_no, tin_no: form.tin_no, email: form.email }])
-          .select()
-          .single();
-        if (error) throw error;
-
-        const { error: addrError } = await supabase.from('buyer_addresses').insert(addresses.map(a => ({ ...a, buyer_id: buyer.id })));
-        if (addrError) throw addrError;
-      }
+      await apiRequest(editingId ? `/api/buyers/${editingId}` : '/api/buyers', {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: form.name,
+          gstin: form.gstin,
+          pan_no: form.pan_no,
+          cin_no: form.cin_no,
+          tin_no: form.tin_no,
+          email: form.email,
+          addresses
+        })
+      });
 
       setForm({
         name: '', gstin: '', pan_no: '', cin_no: '', tin_no: '', email: '',
@@ -93,8 +81,7 @@ export default function BuyersPage() {
   async function deleteBuyer(id) {
     if (!window.confirm('Delete this buyer?')) return;
     try {
-      const { error } = await supabase.from('buyers').delete().eq('id', id);
-      if (error) throw error;
+      await apiRequest(`/api/buyers/${id}`, { method: 'DELETE' });
       await fetchBuyers();
       addToast('Buyer deleted successfully', 'success');
     } catch (err) {

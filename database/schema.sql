@@ -106,6 +106,35 @@ create table if not exists item_catalog (
 create unique index if not exists item_catalog_item_code_unique
   on item_catalog (lower(item_code));
 
+-- Application users are managed through Supabase Auth; only role metadata is stored here.
+create table if not exists app_users (
+  id uuid primary key references auth.users(id) on delete cascade,
+  username text not null,
+  role text not null check (role in ('super_admin', 'admin', 'supplier')),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists app_users_username_lower_unique
+  on app_users (lower(username));
+
+create or replace function public.current_app_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select role
+  from public.app_users
+  where id = auth.uid()
+    and is_active = true
+  limit 1
+$$;
+
+revoke all on function public.current_app_role() from public, anon;
+grant execute on function public.current_app_role() to authenticated;
+
 -- Row Level Security
 alter table sellers enable row level security;
 alter table buyers enable row level security;
@@ -113,16 +142,51 @@ alter table buyer_addresses enable row level security;
 alter table invoices enable row level security;
 alter table invoice_items enable row level security;
 alter table item_catalog enable row level security;
+alter table app_users enable row level security;
 
-create policy "Allow all on sellers" on sellers for all using (true) with check (true);
-create policy "Allow all on buyers" on buyers for all using (true) with check (true);
-create policy "Allow all on buyer_addresses" on buyer_addresses for all using (true) with check (true);
-create policy "Allow all on invoices" on invoices for all using (true) with check (true);
-create policy "Allow all on invoice_items" on invoice_items for all using (true) with check (true);
-drop policy if exists "Allow all on item_catalog" on item_catalog;
-create policy "Allow all on item_catalog" on item_catalog for all using (true) with check (true);
+create policy "app_users_select_own" on app_users
+  for select to authenticated using (id = auth.uid());
 
--- Grant table-level privileges
-grant usage on schema public to anon, authenticated;
-grant all on all tables in schema public to anon, authenticated;
-grant all on all sequences in schema public to anon, authenticated;
+create policy "authenticated_read_sellers" on sellers
+  for select to authenticated using (true);
+create policy "admin_manage_sellers" on sellers for all to authenticated
+  using (public.current_app_role() in ('super_admin', 'admin'))
+  with check (public.current_app_role() in ('super_admin', 'admin'));
+
+create policy "authenticated_read_buyers" on buyers
+  for select to authenticated using (true);
+create policy "admin_manage_buyers" on buyers for all to authenticated
+  using (public.current_app_role() in ('super_admin', 'admin'))
+  with check (public.current_app_role() in ('super_admin', 'admin'));
+
+create policy "authenticated_read_buyer_addresses" on buyer_addresses
+  for select to authenticated using (true);
+create policy "admin_manage_buyer_addresses" on buyer_addresses for all to authenticated
+  using (public.current_app_role() in ('super_admin', 'admin'))
+  with check (public.current_app_role() in ('super_admin', 'admin'));
+
+create policy "authenticated_manage_invoices" on invoices
+  for all to authenticated using (true) with check (true);
+create policy "authenticated_manage_invoice_items" on invoice_items
+  for all to authenticated using (true) with check (true);
+
+create policy "authenticated_read_item_catalog" on item_catalog
+  for select to authenticated using (true);
+create policy "admin_manage_item_catalog" on item_catalog for all to authenticated
+  using (public.current_app_role() in ('super_admin', 'admin'))
+  with check (public.current_app_role() in ('super_admin', 'admin'));
+
+revoke all on all tables in schema public from anon;
+revoke all on public.app_users from authenticated;
+grant select on public.app_users to authenticated;
+grant all on public.app_users to service_role;
+grant select, insert, update, delete on public.sellers, public.buyers,
+  public.buyer_addresses, public.invoices, public.invoice_items, public.item_catalog
+  to authenticated;
+grant all on public.sellers, public.buyers, public.buyer_addresses,
+  public.invoices, public.invoice_items, public.item_catalog, public.app_users
+  to service_role;
+grant usage on schema public to authenticated;
+grant usage on schema public to service_role;
+
+notify pgrst, 'reload schema';

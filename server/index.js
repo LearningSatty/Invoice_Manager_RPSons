@@ -1,4 +1,16 @@
-require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const dotenv = require('dotenv');
+const nodeEnv = process.env.NODE_ENV || 'development';
+const envFile = path.join(__dirname, `.env.${nodeEnv}`);
+const hasModeEnvFile = fs.existsSync(envFile);
+if (hasModeEnvFile) {
+  const { error } = dotenv.config({ path: envFile });
+  if (error) {
+    console.error(`Unable to load server environment file ${envFile}:`, error.message);
+    process.exit(1);
+  }
+}
 const express = require('express');
 const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
@@ -11,15 +23,30 @@ const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-if (!supabaseUrl || !supabaseAnonKey) {
-  console.error('Missing SUPABASE_URL or SUPABASE_ANON_KEY in environment variables');
+if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceKey) {
+  const missing = [
+    !supabaseUrl && 'SUPABASE_URL',
+    !supabaseAnonKey && 'SUPABASE_ANON_KEY',
+    !supabaseServiceKey && 'SUPABASE_SERVICE_ROLE_KEY'
+  ].filter(Boolean);
+  console.error(
+    `Missing ${missing.join(', ')} for NODE_ENV=${nodeEnv}. ` +
+    `Create ${envFile} from server/.env.${nodeEnv}.example or provide these variables in the process environment.`
+  );
   process.exit(1);
 }
+if (hasModeEnvFile) {
+  console.info(`Backend mode: ${nodeEnv}; configuration loaded from ${envFile}`);
+}
+console.info(`Supabase project host: ${new URL(supabaseUrl).host}`);
 
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
-const supabaseAdmin = supabaseServiceKey
-  ? createClient(supabaseUrl, supabaseServiceKey)
-  : supabase;
+const supabaseAuth = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { persistSession: false, autoRefreshToken: false }
+});
+const supabase = createClient(supabaseUrl, supabaseServiceKey, {
+  auth: { persistSession: false, autoRefreshToken: false }
+});
+const supabaseAdmin = supabase;
 
 app.use(cors({ origin: process.env.CLIENT_URL || '*' }));
 app.use(express.json({ limit: '10mb' }));
@@ -27,6 +54,186 @@ app.use(express.json({ limit: '10mb' }));
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Invoice Manager API running' });
 });
+
+function loginEmailForUsername(username) {
+  return `${username.toLowerCase()}@login.invoice-manager.invalid`;
+}
+
+async function authenticateRequest(req, res, next) {
+  const authorization = req.get('authorization') || '';
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  if (!token) return res.status(401).json({ error: 'Authentication required' });
+
+  try {
+    const { data: authResult, error: authError } = await supabaseAuth.auth.getUser(token);
+    if (authError || !authResult.user) return res.status(401).json({ error: 'Invalid or expired session' });
+
+    const { data: appUser, error: profileError } = await supabase
+      .from('app_users')
+      .select('id, username, role, is_active')
+      .eq('id', authResult.user.id)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!appUser || !appUser.is_active) return res.status(403).json({ error: 'Account is inactive or not configured' });
+
+    req.authUser = authResult.user;
+    req.appUser = appUser;
+    next();
+  } catch (err) {
+    console.error('Authentication check failed:', err.message);
+    res.status(500).json({ error: 'Unable to verify account' });
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (!['admin', 'super_admin'].includes(req.appUser?.role)) {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  next();
+}
+
+function requireSuperAdmin(req, res, next) {
+  if (req.appUser?.role !== 'super_admin') {
+    return res.status(403).json({ error: 'Super Admin access required' });
+  }
+  next();
+}
+
+app.use('/api', authenticateRequest);
+
+app.get('/api/auth/me', (req, res) => {
+  res.json(req.appUser);
+});
+
+app.get('/api/auth/users', requireSuperAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('app_users')
+      .select('id, username, role, is_active, created_at')
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/users', requireSuperAdmin, async (req, res) => {
+  const { username, password, role } = req.body || {};
+  const normalizedUsername = typeof username === 'string' ? username.trim() : '';
+  if (!/^[a-zA-Z0-9._-]{3,32}$/.test(normalizedUsername)) {
+    return res.status(400).json({ error: 'Username must be 3-32 characters using letters, numbers, dot, underscore, or hyphen' });
+  }
+  if (typeof password !== 'string' || password.length < 10) {
+    return res.status(400).json({ error: 'Password must be at least 10 characters' });
+  }
+  if (!['admin', 'supplier'].includes(role)) {
+    return res.status(400).json({ error: 'Role must be admin or supplier' });
+  }
+
+  let createdAuthUserId;
+  try {
+    const email = loginEmailForUsername(normalizedUsername);
+    const { data: authResult, error: authError } = await supabaseAdmin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { username: normalizedUsername }
+    });
+    if (authError) {
+      if (authError.message.toLowerCase().includes('already')) {
+        return res.status(409).json({ error: 'Username is already in use' });
+      }
+      throw authError;
+    }
+    createdAuthUserId = authResult.user.id;
+
+    const { data, error } = await supabase
+      .from('app_users')
+      .insert([{ id: createdAuthUserId, username: normalizedUsername, role }])
+      .select('id, username, role, is_active, created_at')
+      .single();
+    if (error) throw error;
+    res.status(201).json(data);
+  } catch (err) {
+    if (createdAuthUserId) {
+      const { error: cleanupError } = await supabaseAdmin.auth.admin.deleteUser(createdAuthUserId);
+      if (cleanupError) console.error('Failed to remove incomplete auth user:', cleanupError.message);
+    }
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Username is already in use' });
+    }
+    console.error('User creation failed:', err.message);
+    res.status(500).json({ error: 'Unable to create user' });
+  }
+});
+
+app.post('/api/auth/users/:id/reset-password', requireSuperAdmin, async (req, res) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 10) {
+    return res.status(400).json({ error: 'Password must be at least 10 characters' });
+  }
+  if (req.params.id === req.appUser.id) {
+    return res.status(400).json({ error: 'Use a separate account to change your own password' });
+  }
+
+  try {
+    const { data: target, error: lookupError } = await supabase
+      .from('app_users')
+      .select('id')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (lookupError) throw lookupError;
+    if (!target) return res.status(404).json({ error: 'User not found' });
+
+    const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(target.id, { password });
+    if (updateError) throw updateError;
+
+    res.json({ message: 'Password reset successfully' });
+  } catch (err) {
+    console.error('Password reset failed:', err.message);
+    res.status(500).json({ error: 'Unable to reset password' });
+  }
+});
+
+async function bootstrapInitialAdmin() {
+  const { data: existingAdmins, error: lookupError } = await supabase
+    .from('app_users')
+    .select('id')
+    .in('role', ['admin', 'super_admin'])
+    .limit(1);
+  if (lookupError) throw lookupError;
+  if (existingAdmins.length > 0) return;
+
+  const username = process.env.INITIAL_ADMIN_USERNAME?.trim();
+  const password = process.env.INITIAL_ADMIN_PASSWORD;
+  if (!username || !password) {
+    console.warn('No Admin account exists. Set INITIAL_ADMIN_USERNAME and INITIAL_ADMIN_PASSWORD once to bootstrap the first Super Admin.');
+    return;
+  }
+  if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username) || password.length < 10) {
+    throw new Error('Initial Admin username must be 3-32 allowed characters and password must be at least 10 characters');
+  }
+
+  const { data: authResult, error: authError } = await supabaseAdmin.auth.admin.createUser({
+    email: loginEmailForUsername(username),
+    password,
+    email_confirm: true,
+    user_metadata: { username }
+  });
+  if (authError) throw authError;
+  const { error: insertError } = await supabase.from('app_users').insert([{
+    id: authResult.user.id,
+    username,
+    role: 'super_admin'
+  }]);
+  if (insertError) {
+    const { error: cleanupError } = await supabaseAdmin.auth.admin.deleteUser(authResult.user.id);
+    if (cleanupError) console.error('Failed to remove incomplete initial Admin account:', cleanupError.message);
+    throw insertError;
+  }
+  console.info(`Initial Super Admin account created for username "${username}". Remove the bootstrap credentials from the server environment.`);
+}
 
 // ===================== ITEM CATALOG =====================
 
@@ -60,7 +267,7 @@ app.get('/api/items', async (req, res) => {
   }
 });
 
-app.post('/api/items', async (req, res) => {
+app.post('/api/items', requireAdmin, async (req, res) => {
   try {
     const validationError = validateCatalogItem(req.body);
     if (validationError) return res.status(400).json({ error: validationError });
@@ -90,7 +297,7 @@ app.post('/api/items', async (req, res) => {
   }
 });
 
-app.put('/api/items/:id', async (req, res) => {
+app.put('/api/items/:id', requireAdmin, async (req, res) => {
   try {
     const validationError = validateCatalogItem(req.body);
     if (validationError) return res.status(400).json({ error: validationError });
@@ -123,7 +330,7 @@ app.put('/api/items/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/items/:id', async (req, res) => {
+app.delete('/api/items/:id', requireAdmin, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('item_catalog')
@@ -145,7 +352,7 @@ app.get('/api/buyers', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('buyers')
-      .select('*')
+      .select('*, buyer_addresses(*)')
       .order('created_at', { ascending: false });
     if (error) throw error;
     res.json(data || []);
@@ -169,7 +376,7 @@ app.get('/api/buyers/:id', async (req, res) => {
   }
 });
 
-app.post('/api/buyers', async (req, res) => {
+app.post('/api/buyers', requireAdmin, async (req, res) => {
   try {
     const { name, gstin, pan_no, cin_no, tin_no, email, phone, addresses = [] } = req.body;
     if (!name) return res.status(400).json({ error: 'Buyer name is required' });
@@ -203,9 +410,9 @@ app.post('/api/buyers', async (req, res) => {
   }
 });
 
-app.put('/api/buyers/:id', async (req, res) => {
+app.put('/api/buyers/:id', requireAdmin, async (req, res) => {
   try {
-    const { name, gstin, pan_no, cin_no, tin_no, email, phone } = req.body;
+    const { name, gstin, pan_no, cin_no, tin_no, email, phone, addresses } = req.body;
     const { data, error } = await supabase
       .from('buyers')
       .update({ name, gstin, pan_no, cin_no, tin_no, email, phone, updated_at: new Date().toISOString() })
@@ -214,13 +421,38 @@ app.put('/api/buyers/:id', async (req, res) => {
       .single();
     if (error) throw error;
     if (!data) return res.status(404).json({ error: 'Buyer not found' });
+
+    if (Array.isArray(addresses)) {
+      const { error: deleteError } = await supabase
+        .from('buyer_addresses')
+        .delete()
+        .eq('buyer_id', req.params.id);
+      if (deleteError) throw deleteError;
+
+      if (addresses.length > 0) {
+        const addressRows = addresses.map(addr => ({
+          buyer_id: req.params.id,
+          type: addr.type || 'billing',
+          address_line: addr.address_line || '',
+          phone: addr.phone || '',
+          city: addr.city || '',
+          state: addr.state || '',
+          pincode: addr.pincode || '',
+          country: addr.country || 'India',
+          is_default: addr.is_default || false
+        }));
+        const { error: addressError } = await supabase.from('buyer_addresses').insert(addressRows);
+        if (addressError) throw addressError;
+      }
+    }
+
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/buyers/:id', async (req, res) => {
+app.delete('/api/buyers/:id', requireAdmin, async (req, res) => {
   try {
     const { error } = await supabase.from('buyers').delete().eq('id', req.params.id);
     if (error) throw error;
@@ -230,7 +462,7 @@ app.delete('/api/buyers/:id', async (req, res) => {
   }
 });
 
-app.post('/api/buyers/:id/addresses', async (req, res) => {
+app.post('/api/buyers/:id/addresses', requireAdmin, async (req, res) => {
   try {
     const { type, address_line, phone, city, state, pincode, country, is_default } = req.body;
     const { data, error } = await supabase
@@ -280,7 +512,7 @@ app.get('/api/sellers/:id', async (req, res) => {
   }
 });
 
-app.post('/api/sellers', async (req, res) => {
+app.post('/api/sellers', requireAdmin, async (req, res) => {
   try {
     const { firm_name, address, city, pincode, phone, gstin, email, state, pan_number, fssai_license_no } = req.body;
     if (!firm_name) return res.status(400).json({ error: 'Firm name is required' });
@@ -297,7 +529,7 @@ app.post('/api/sellers', async (req, res) => {
   }
 });
 
-app.put('/api/sellers/:id', async (req, res) => {
+app.put('/api/sellers/:id', requireAdmin, async (req, res) => {
   try {
     const { firm_name, address, city, pincode, phone, gstin, email, state, pan_number, fssai_license_no } = req.body;
     const { data, error } = await supabase
@@ -314,7 +546,7 @@ app.put('/api/sellers/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/sellers/:id', async (req, res) => {
+app.delete('/api/sellers/:id', requireAdmin, async (req, res) => {
   try {
     const { error } = await supabase.from('sellers').delete().eq('id', req.params.id);
     if (error) throw error;
@@ -350,16 +582,26 @@ app.get('/api/invoices/validate-number', async (req, res) => {
     if (!number || !/^\d+$/.test(number)) {
       return res.status(400).json({ valid: false, error: 'Invoice number must be numeric' });
     }
-    const { data: existing, error: existingError } = await supabase
+    let existingQuery = supabase
       .from('invoices')
       .select('id, invoice_number')
-      .eq('invoice_number', number)
-      .limit(1);
+      .eq('invoice_number', number);
+    if (typeof req.query.excludeId === 'string') {
+      existingQuery = existingQuery.neq('id', req.query.excludeId);
+    }
+    const { data: existing, error: existingError } = await existingQuery.limit(1);
     if (existingError) throw existingError;
     if (existing && existing.length > 0) {
       return res.json({ valid: false, warning: `Invoice number ${number} is already used.` });
     }
-    res.json({ valid: true });
+
+    const { data: highest, error: highestError } = await supabase
+      .from('invoices')
+      .select('invoice_number')
+      .order('invoice_number', { ascending: false })
+      .limit(1);
+    if (highestError) throw highestError;
+    res.json({ valid: true, highest_number: highest?.[0]?.invoice_number || null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -369,7 +611,7 @@ app.get('/api/invoices', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('invoices')
-      .select('*, buyers(name, gstin), invoice_items(*)')
+      .select('*, sellers(firm_name), buyers(name, gstin), invoice_items(*)')
       .order('created_at', { ascending: false });
     if (error) throw error;
     res.json(data || []);
@@ -925,6 +1167,22 @@ app.get('/api/invoices/:id/pdf', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
+(async () => {
+  try {
+    await bootstrapInitialAdmin();
+    app.listen(PORT, () => {
+      console.log(`Server running on http://localhost:${PORT}`);
+    });
+  } catch (err) {
+    if (err.code === 'PGRST205' || err.message.includes("Could not find the table 'public.app_users'")) {
+      console.error(
+        `Server startup failed: Supabase project ${new URL(supabaseUrl).host} cannot find public.app_users. ` +
+        'Confirm this is the same Supabase project where you created the schema. ' +
+        'If it is, run NOTIFY pgrst, \'reload schema\'; in that project\'s SQL Editor, then restart the server.'
+      );
+    } else {
+      console.error('Server startup failed:', err.message);
+    }
+    process.exitCode = 1;
+  }
+})();
