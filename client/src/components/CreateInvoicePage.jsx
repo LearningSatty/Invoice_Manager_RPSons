@@ -24,7 +24,7 @@ function TradeSelect({ id, value, options, onChange, placeholder }) {
   const triggerRef = useRef(null);
   const optionRefs = useRef([]);
   const selectedIndex = options.findIndex(option => option.value === value);
-  const selectedOption = options[selectedIndex];
+  const selectedOption = options.find(option => option.value && option.value === value);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -57,7 +57,7 @@ function TradeSelect({ id, value, options, onChange, placeholder }) {
         id={id}
         ref={triggerRef}
         type="button"
-        className="trade-select-trigger"
+        className={`trade-select-trigger${selectedOption ? ' has-value' : ''}`}
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
@@ -75,8 +75,22 @@ function TradeSelect({ id, value, options, onChange, placeholder }) {
         <span className={!selectedOption ? 'trade-select-placeholder' : ''}>
           {selectedOption?.label || placeholder}
         </span>
-        <ChevronDown size={18} aria-hidden="true" />
+        {!selectedOption && <ChevronDown size={18} aria-hidden="true" />}
       </button>
+      {selectedOption && (
+        <button
+          type="button"
+          className="trade-select-clear"
+          aria-label={`Clear ${selectedOption.label}`}
+          onClick={() => {
+            onChange('');
+            setIsOpen(true);
+            triggerRef.current?.focus();
+          }}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
       {isOpen && (
         <div id={`${id}-options`} className="trade-select-options" role="listbox" aria-labelledby={id}>
           {options.map((option, index) => (
@@ -101,6 +115,123 @@ function TradeSelect({ id, value, options, onChange, placeholder }) {
               }}
             >
               {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CatalogSearchInput({ id, label, value, field, items, onChange }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const containerRef = useRef(null);
+  const inputRef = useRef(null);
+  const optionRefs = useRef([]);
+  const searchValue = String(value || '').trim().toLocaleLowerCase();
+  const filteredItems = items
+    .filter(item => {
+      if (!searchValue) return true;
+      const primaryValue = String((field === 'item_name' ? item.item_name : item.item_code) || '').toLocaleLowerCase();
+      const secondaryValue = String((field === 'item_name' ? item.item_code : item.item_name) || '').toLocaleLowerCase();
+      return primaryValue.includes(searchValue)
+        || secondaryValue.includes(searchValue)
+        || String(item.hsn_sac || '').toLocaleLowerCase().includes(searchValue);
+    })
+    .slice(0, 8);
+
+  function chooseItem(item) {
+    const selectedValue = field === 'item_name' ? item.item_name : item.item_code;
+    onChange(selectedValue);
+    setIsOpen(false);
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div
+      className={`catalog-search${value ? ' has-value' : ''}`}
+      ref={containerRef}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+      onKeyDown={event => {
+        if (!isOpen || filteredItems.length === 0) {
+          if (event.key === 'ArrowDown' && items.length > 0) setIsOpen(true);
+          return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const direction = event.key === 'ArrowDown' ? 1 : -1;
+          const nextIndex = (activeIndex + direction + filteredItems.length) % filteredItems.length;
+          setActiveIndex(nextIndex);
+          optionRefs.current[nextIndex]?.focus();
+        } else if (event.key === 'Escape') {
+          setIsOpen(false);
+        }
+      }}
+    >
+      <input
+        id={id}
+        ref={inputRef}
+        aria-label={label}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={isOpen && filteredItems.length > 0}
+        aria-controls={`${id}-suggestions`}
+        autoComplete="off"
+        value={value}
+        onFocus={() => {
+          setActiveIndex(0);
+          setIsOpen(items.length > 0);
+        }}
+        onChange={event => {
+          onChange(event.target.value);
+          setActiveIndex(0);
+          setIsOpen(items.length > 0);
+        }}
+      />
+      {value && (
+        <button
+          type="button"
+          className="catalog-search-clear"
+          aria-label={`Clear ${label}`}
+          onPointerDown={event => event.preventDefault()}
+          onClick={() => {
+            onChange('');
+            setActiveIndex(0);
+            setIsOpen(items.length > 0);
+            inputRef.current?.focus();
+          }}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
+      {isOpen && filteredItems.length > 0 && (
+        <div id={`${id}-suggestions`} className="catalog-search-options" role="listbox">
+          {filteredItems.map((item, index) => (
+            <button
+              key={item.id}
+              ref={element => { optionRefs.current[index] = element; }}
+              type="button"
+              role="option"
+              aria-selected={index === activeIndex}
+              className="catalog-search-option"
+              onPointerDown={event => event.preventDefault()}
+              onClick={() => chooseItem(item)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setIsOpen(false);
+                  inputRef.current?.focus();
+                } else if (event.key === 'Enter') {
+                  event.preventDefault();
+                  chooseItem(item);
+                }
+              }}
+            >
+              <span>{item.item_name}</span>
+              <small>{item.item_code} · HSN {item.hsn_sac}</small>
             </button>
           ))}
         </div>
@@ -497,24 +628,6 @@ export default function CreateInvoicePage() {
 
         <div className="card order-card">
           <h3>2. Order Details</h3>
-          <datalist id="invoice-item-names">
-            {catalogItems.map(catalogItem => (
-              <option
-                key={catalogItem.id}
-                value={catalogItem.item_name}
-                label={`${catalogItem.item_code} · HSN ${catalogItem.hsn_sac}`}
-              />
-            ))}
-          </datalist>
-          <datalist id="invoice-item-codes">
-            {catalogItems.map(catalogItem => (
-              <option
-                key={catalogItem.id}
-                value={catalogItem.item_code}
-                label={`${catalogItem.item_name} · HSN ${catalogItem.hsn_sac}`}
-              />
-            ))}
-          </datalist>
           <div className="table-wrap">
             <table className="invoice-items-table">
               <thead>
@@ -524,19 +637,23 @@ export default function CreateInvoicePage() {
                 {invoice.items.map((it, i) => (
                   <tr key={i}>
                     <td data-label="Item Name">
-                      <input
-                        aria-label={`Item name ${i + 1}`}
-                        list="invoice-item-names"
+                      <CatalogSearchInput
+                        id={`invoice-item-name-${i + 1}`}
+                        label={`Item name ${i + 1}`}
                         value={it.item_name}
-                        onChange={e => updateCatalogField(i, 'item_name', e.target.value)}
+                        field="item_name"
+                        items={catalogItems}
+                        onChange={value => updateCatalogField(i, 'item_name', value)}
                       />
                     </td>
                     <td data-label="Item Code">
-                      <input
-                        aria-label={`Item code ${i + 1}`}
-                        list="invoice-item-codes"
+                      <CatalogSearchInput
+                        id={`invoice-item-code-${i + 1}`}
+                        label={`Item code ${i + 1}`}
                         value={it.item_code}
-                        onChange={e => updateCatalogField(i, 'item_code', e.target.value)}
+                        field="item_code"
+                        items={catalogItems}
+                        onChange={value => updateCatalogField(i, 'item_code', value)}
                       />
                     </td>
                     <td data-label="HSN/SAC"><input value={it.hsn_sac} onChange={e => updateItem(i, 'hsn_sac', e.target.value)} /></td>
